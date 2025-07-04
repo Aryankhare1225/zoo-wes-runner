@@ -6,20 +6,27 @@ import time
 import httpx
 import yaml
 
-from . import base
+import sys
 
 logger = logging.getLogger()
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../zoo-runner-common')))
+from base_runner import BaseRunner
+
+from zoostub import ZooStub
+zoo = ZooStub()
 
 
-class ZooWESRunner(base.BaseZooRunner):
+class ZooWESRunner(BaseRunner):
     """We wrap the base zoo runner but add our own execution step."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, cwl, conf, inputs, outputs, execution_handler=None):
         try:
-            super().__init__(*args, **kwargs)
+            super().__init__(inputs=inputs, conf=conf, outputs=outputs, handler=execution_handler)
         except Exception as e:
             logger.error(f"Failed to initialise ZooWESRunner: {e}")
 
+        self.handler = execution_handler
+        
         # Initialise a httpx client to re-use.
         self.basic_auth = httpx.BasicAuth(
             os.environ.get("WES_USER"), os.environ.get("WES_PASSWORD")
@@ -28,12 +35,15 @@ class ZooWESRunner(base.BaseZooRunner):
             base_url=os.environ.get("WES_URL"), auth=self.basic_auth, trust_env=False
         )
 
+    def assert_parameters(self):
+        return True
+
 
     def execute(self):
         """Execute some CWL on a WES Server."""
         if not self.assert_parameters():
             logger.error("Mandatory parameters missing")
-            return base.zoo.SERVICE_FAILED
+            return zoo.SERVICE_FAILED
 
         # Prepare the CWL.
         cwljob = self.prepare()
@@ -54,7 +64,7 @@ class ZooWESRunner(base.BaseZooRunner):
             logger.error("Process request failed.")
             logger.error(response)
             logger.error(response.json())
-            return base.zoo.SERVICE_FAILED
+            return zoo.SERVICE_FAILED
 
         # Store the run_id so we can watch or cancel the job.
         run_id = response.json()["run_id"]
@@ -90,9 +100,9 @@ class ZooWESRunner(base.BaseZooRunner):
         # Once the job has finished, we exit with success if TOIl reports complete,
         # Otherwise, fail.
         if state == "COMPLETE":
-            exit_value = base.zoo.SERVICE_SUCCEEDED
+            exit_value = zoo.SERVICE_SUCCEEDED
         else:
-            exit_value = base.zoo.SERVICE_FAILED
+            exit_value = zoo.SERVICE_FAILED
 
         # Get the outputs and log.
         self.update_status(progress=90, message="successful.")
@@ -113,9 +123,16 @@ class ZooWESRunner(base.BaseZooRunner):
         self.update_status(progress=100, message="successful.")
         return exit_value
 
+    def get_processing_parameters(self):
+        return {}
+
+    def wrap(self):
+        return {"class": "Workflow"}  # or your dummy CWL structure
+
+        
     def dismiss(self):
         """Cancel the job."""
         run_id = self.zoo_conf.conf["lenv"]["run_id"]
         response = self.httpx.post(f"/runs/{run_id}/cancel")
         logger.warning(response.json())
-        return base.zoo.SERVICE_SUCCEEDED
+        return zoo.SERVICE_SUCCEEDED
